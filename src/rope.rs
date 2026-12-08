@@ -167,6 +167,16 @@ impl Rope {
                     // Determine how much of the buffer is valid utf8.
                     let valid_count = match std::str::from_utf8(&buffer[..fill_idx]) {
                         Ok(_) => fill_idx,
+                        // `error_len()` is `Some` when the data is definitely
+                        // invalid, as opposed to merely being an incomplete
+                        // code point at the end of the buffer.  No need to
+                        // keep reading in that case.
+                        Err(e) if e.error_len().is_some() => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "stream did not contain valid UTF-8",
+                            ));
+                        }
                         Err(e) => e.valid_up_to(),
                     };
 
@@ -210,6 +220,9 @@ impl Rope {
                         }
                     }
                 }
+
+                // Interrupted reads should simply be retried.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
 
                 Err(e) => {
                     // Read error
@@ -296,6 +309,7 @@ impl Rope {
     /// - If `byte_idx` is out of bounds (i.e. `byte_idx > len()`).
     /// - If `byte_idx` is not on a char boundary.
     #[inline]
+    #[track_caller]
     pub fn insert_char(&mut self, byte_idx: usize, ch: char) {
         let mut buf = [0u8; 4];
         self.insert(byte_idx, ch.encode_utf8(&mut buf));
@@ -539,8 +553,13 @@ impl Rope {
         // that here.  This is a bit pedantic, because inserting nothing at a
         // non-char-boundary doesn't really mean anything.  But the behavior is
         // consistent this way, and might help catch bugs in client code.
-        if text.is_empty() && !self.is_char_boundary(byte_idx) {
-            return Err(NonCharBoundary);
+        if text.is_empty() {
+            if !self.is_char_boundary(byte_idx) {
+                return Err(NonCharBoundary);
+            }
+            // Nothing to insert.  Returning early avoids needless work,
+            // including copy-on-write cloning of shared tree nodes.
+            return Ok(());
         }
 
         // If this is a "disconnected slice", rather than a normal rope, then
@@ -652,8 +671,27 @@ impl Rope {
             // indices are char boundaries ahead of time, because the nature
             // of the removal code means it might do partial removals before it
             // discovers that one of the ends isn't a char boundary.
-            if !rope.is_char_boundary(start_idx) || !rope.is_char_boundary(end_idx) {
-                return Err(NonCharBoundary);
+            //
+            // In the common case that both ends are in the same chunk, we
+            // check them both with a single tree traversal.
+            {
+                let (chunk, offset) = rope.chunk(start_idx);
+                let chunk = chunk.as_bytes();
+                let start_ok = crate::is_char_boundary(start_idx - offset, chunk);
+                let end_ok = if end_idx <= offset + chunk.len() {
+                    crate::is_char_boundary(end_idx - offset, chunk)
+                } else {
+                    rope.is_char_boundary(end_idx)
+                };
+                if !start_ok || !end_ok {
+                    return Err(NonCharBoundary);
+                }
+            }
+
+            // Nothing to remove.  Returning early avoids needless
+            // copy-on-write cloning of shared tree nodes.
+            if start_idx == end_idx {
+                return Ok(());
             }
 
             // If this is a "disconnected slice", rather than a normal rope,
@@ -823,6 +861,9 @@ impl From<RopeSlice<'_>> for Rope {
             SliceInner::Rope { .. } => {
                 let mut r = esoterica::disconnect_slice(rs).unwrap();
                 r.trim_disconnected_slice();
+                // Trimming can leave a chain of single-child nodes at the
+                // root, which would needlessly deepen the tree.
+                r.pull_up_singular_nodes();
                 r
             }
         }
@@ -1633,5 +1674,114 @@ mod tests {
              a fine day, isn't it?  Aren't you glad \
              we're alive?"
         );
+    }
+    #[test]
+    fn clone_preserves_unbalance_flags() {
+        // Build a rope, then make edits that leave unbalanced nodes around.
+        let mut rng = fastrand::Rng::with_seed(0x5eed);
+        let mut r = Rope::from_str(&"abcdefgh".repeat(400));
+        let mut found = false;
+        for _ in 0..1000 {
+            let len = r.len();
+            let start = rng.usize(0..len);
+            let end = (start + rng.usize(0..40)).min(len);
+            r.remove(start..end);
+            r.insert(rng.usize(0..=r.len()), "xy");
+            if r.root.is_subtree_unbalanced() {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "test setup failed to produce an unbalanced tree");
+        r.assert_accurate_unbalance_flags();
+
+        // Share the tree, then edit to trigger copy-on-write of nodes.
+        let snapshot = r.clone();
+        r.insert(r.len() / 2, "x");
+        r.assert_accurate_unbalance_flags();
+        r.assert_invariants();
+        snapshot.assert_accurate_unbalance_flags();
+    }
+
+    #[test]
+    fn from_reader_errors() {
+        use std::io::{self, Read};
+
+        // Invalid utf8 followed by lots of data should error out immediately
+        // rather than reading further.
+        struct CountingReader {
+            data: Vec<u8>,
+            pos: usize,
+            reads: usize,
+        }
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                let n = buf.len().min(4).min(self.data.len() - self.pos);
+                buf[..n].copy_from_slice(&self.data[self.pos..(self.pos + n)]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        let mut data = vec![b'a', 0xFF];
+        data.extend(std::iter::repeat(b'b').take(10_000));
+        let mut reader = CountingReader { data, pos: 0, reads: 0 };
+        let err = Rope::from_reader(&mut reader).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(reader.reads, 1);
+
+        // Interrupted reads should be retried.
+        struct InterruptingReader {
+            interrupted: bool,
+            done: bool,
+        }
+        impl Read for InterruptingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+                }
+                if self.done {
+                    return Ok(0);
+                }
+                self.done = true;
+                buf[..5].copy_from_slice(b"hello");
+                Ok(5)
+            }
+        }
+        let r = Rope::from_reader(InterruptingReader {
+            interrupted: false,
+            done: false,
+        })
+        .unwrap();
+        assert_eq!(r, "hello");
+    }
+
+    #[test]
+    fn try_remove_bound_overflow() {
+        use std::ops::Bound;
+        let mut r = Rope::from_str("hello");
+        assert!(r.try_remove((Bound::Excluded(usize::MAX), Bound::Unbounded)).is_err());
+        assert!(r.try_remove(..=usize::MAX).is_err());
+        assert_eq!(r, "hello");
+    }
+    #[test]
+    fn disconnected_rope_to_slice() {
+        use crate::extra::esoterica::disconnect_slice;
+        let r = Rope::from_str("Hello world");
+        let dr = disconnect_slice(r.slice(6..)).unwrap();
+        assert_eq!(dr, "world");
+        let s: RopeSlice = (&dr).into();
+        assert_eq!(s, "world");
+        assert!(dr == dr.slice(..));
+        assert!(dr == RopeSlice::from("world"));
+        assert!(RopeSlice::from("world") == dr);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds")]
+    fn iter_at_overflow_panics_cleanly() {
+        let r = Rope::from_str(&"a".repeat(5000));
+        r.slice(10..).bytes_at(usize::MAX);
     }
 }

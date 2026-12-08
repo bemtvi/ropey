@@ -80,7 +80,7 @@ loading of non-utf8 text files.
 //! - The [`chunk()`](Rope::chunk) chunk-fetching method of `Rope` and
 //!   `RopeSlice`.
 //! - The [`Chunks`](iter::Chunks) iterator.
-//! - The [`ChunkCursor`](ChunkCursor) type.
+//! - The [`ChunkCursor`] type.
 //!
 //! Internally, each `Rope` stores text as a segmented collection of utf8
 //! strings.  The chunk APIs provide direct access to those strings as `&str`
@@ -127,9 +127,9 @@ loading of non-utf8 text files.
 //!
 //! - `metric_chars`: indexing by `char`.
 //! - `metric_utf16`: indexing by UTF16 code unit.
-//! - `metric_lines_lf`: indexing by line with [`LineType::LF`].
-//! - `metric_lines_lf_cr`: indexing by line with [`LineType::LF_CR`].
-//! - `metric_lines_unicode`: indexing by line with [`LineType::Unicode`].
+//! - `metric_lines_lf`: indexing by line with `LineType::LF`.
+//! - `metric_lines_lf_cr`: indexing by line with `LineType::LF_CR`.
+//! - `metric_lines_unicode`: indexing by line with `LineType::Unicode`.
 //!
 //! Of these crate features, only `metric_lines_lf_cr` is enabled by default.
 //!
@@ -413,7 +413,7 @@ pub(crate) fn find_appropriate_split_ceil(mut byte_idx: usize, text: &str) -> us
 pub(crate) fn start_bound_to_num(b: Bound<&usize>) -> Option<usize> {
     match b {
         Bound::Included(n) => Some(*n),
-        Bound::Excluded(n) => Some(*n + 1),
+        Bound::Excluded(n) => Some(n.saturating_add(1)),
         Bound::Unbounded => None,
     }
 }
@@ -421,7 +421,7 @@ pub(crate) fn start_bound_to_num(b: Bound<&usize>) -> Option<usize> {
 #[inline(always)]
 pub(crate) fn end_bound_to_num(b: Bound<&usize>) -> Option<usize> {
     match b {
-        Bound::Included(n) => Some(*n + 1),
+        Bound::Included(n) => Some(n.saturating_add(1)),
         Bound::Excluded(n) => Some(*n),
         Bound::Unbounded => None,
     }

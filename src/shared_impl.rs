@@ -409,7 +409,7 @@ macro_rules! shared_main_impl_methods {
         ///
         /// # Panics
         ///
-        /// Panics if `utf16_cu_idx` is out of bounds
+        /// Panics if `utf16_idx` is out of bounds
         /// (i.e. `utf16_idx > len_utf16()`).
         #[cfg_attr(docsrs, doc(cfg(feature = "metric_utf16")))]
         #[cfg(feature = "metric_utf16")]
@@ -542,7 +542,9 @@ macro_rules! shared_main_impl_methods {
         /// Runs in O(log N) time.
         #[inline]
         pub fn bytes(&self) -> Bytes<$rlt> {
-            if let Some(text) = self.get_str_text() {
+            // Note: `as_str()` also covers ropes/slices contained in a single
+            // chunk, avoiding the more expensive tree-based iterator setup.
+            if let Some(text) = self.as_str() {
                 return Bytes::from_str(text, 0).unwrap();
             }
 
@@ -568,14 +570,16 @@ macro_rules! shared_main_impl_methods {
         #[track_caller]
         #[inline]
         pub fn bytes_at(&self, byte_idx: usize) -> Bytes<$rlt> {
-            let result = if let Some(text) = self.get_str_text() {
+            // Note: `as_str()` also covers ropes/slices contained in a single
+            // chunk, avoiding the more expensive tree-based iterator setup.
+            let result = if let Some(text) = self.as_str() {
                 Bytes::from_str(text, byte_idx)
             } else {
                 Bytes::new(
                     self.get_root(),
                     self.get_root_info(),
                     self.get_byte_range(),
-                    self.get_byte_range()[0] + byte_idx,
+                    self.get_byte_range()[0].saturating_add(byte_idx),
                 )
             };
 
@@ -590,7 +594,9 @@ macro_rules! shared_main_impl_methods {
         /// Runs in O(log N) time.
         #[inline]
         pub fn chars(&self) -> Chars<$rlt> {
-            if let Some(text) = self.get_str_text() {
+            // Note: `as_str()` also covers ropes/slices contained in a single
+            // chunk, avoiding the more expensive tree-based iterator setup.
+            if let Some(text) = self.as_str() {
                 return Chars::from_str(text, 0).unwrap();
             }
 
@@ -619,14 +625,16 @@ macro_rules! shared_main_impl_methods {
         #[track_caller]
         #[inline]
         pub fn chars_at(&self, byte_idx: usize) -> Chars<$rlt> {
-            let result = if let Some(text) = self.get_str_text() {
+            // Note: `as_str()` also covers ropes/slices contained in a single
+            // chunk, avoiding the more expensive tree-based iterator setup.
+            let result = if let Some(text) = self.as_str() {
                 Chars::from_str(text, byte_idx)
             } else {
                 Chars::new(
                     self.get_root(),
                     self.get_root_info(),
                     self.get_byte_range(),
-                    self.get_byte_range()[0] + byte_idx,
+                    self.get_byte_range()[0].saturating_add(byte_idx),
                 )
             };
 
@@ -761,7 +769,9 @@ macro_rules! shared_main_impl_methods {
         /// Runs in O(log N) time.
         #[inline]
         pub fn chunks(&self) -> Chunks<$rlt> {
-            if let Some(text) = self.get_str_text() {
+            // Note: `as_str()` also covers ropes/slices contained in a single
+            // chunk, avoiding the more expensive tree-based iterator setup.
+            if let Some(text) = self.as_str() {
                 return Chunks::from_str(text, 0).unwrap().0;
             }
 
@@ -791,16 +801,24 @@ macro_rules! shared_main_impl_methods {
         #[track_caller]
         #[inline]
         pub fn chunks_at(&self, byte_idx: usize) -> (Chunks<$rlt>, usize) {
-            let result = if let Some(text) = self.get_str_text() {
-                Chunks::from_str(text, byte_idx)
-            } else {
-                Chunks::new(
-                    self.get_root(),
-                    self.get_root_info(),
-                    self.get_byte_range(),
-                    self.get_byte_range()[0] + byte_idx,
-                )
-            };
+            // Note: `as_str()` also covers ropes/slices contained in a single
+            // chunk, avoiding the more expensive tree-based iterator setup.
+            // This also keeps behavior consistent with `chunks()`.
+            if let Some(text) = self.as_str() {
+                // Note: the returned index is already relative to `text`,
+                // which is exactly the contents of `self`.
+                return match Chunks::from_str(text, byte_idx) {
+                    Ok(result) => result,
+                    Err(e) => panic!("{}", e),
+                };
+            }
+
+            let result = Chunks::new(
+                self.get_root(),
+                self.get_root_info(),
+                self.get_byte_range(),
+                self.get_byte_range()[0].saturating_add(byte_idx),
+            );
 
             match result {
                 Ok((chunks, start_idx)) => (chunks, start_idx.saturating_sub(self.get_byte_range()[0])),
@@ -848,7 +866,7 @@ macro_rules! shared_main_impl_methods {
                     self.get_root(),
                     self.get_root_info(),
                     self.get_byte_range(),
-                    self.get_byte_range()[0] + byte_idx,
+                    self.get_byte_range()[0].saturating_add(byte_idx),
                 )
             };
 
@@ -1047,10 +1065,51 @@ macro_rules! shared_no_panic_impl_methods {
                 return Some((&text[start_byte..end_byte]).into());
             }
 
-            let start_byte = self.line_to_byte_idx(line_idx, line_type);
-            let end_byte = self.line_to_byte_idx(line_idx + 1, line_type);
+            if self.get_full_info().is_some() {
+                // Fast path: find the leaf containing the start of the line,
+                // and if the whole line is within that leaf, build the slice
+                // directly from it with a single tree traversal.
+                use crate::str_utils::lines;
+                let (leaf, leaf_info, left_info) =
+                    self.get_root()
+                        .get_leaf_at_line_break(self.get_root_info(), line_idx, line_type);
+                let local_line_idx = line_idx - left_info.line_breaks(line_type);
+                let text = leaf.leaf_text_ref().text();
+                let start = lines::to_byte_idx(text, local_line_idx, line_type);
+                if local_line_idx < leaf_info.line_breaks(line_type) {
+                    let end = lines::to_byte_idx(text, local_line_idx + 1, line_type);
+                    return Some(RopeSlice::new(leaf, leaf_info, [start, end]));
+                }
 
-            Some(self.slice(start_byte..end_byte))
+                let start_byte = left_info.bytes + start;
+                let end_byte = self._line_to_byte_idx(line_idx + 1, line_type);
+                return Some(RopeSlice::new(
+                    self.get_root(),
+                    self.get_root_info(),
+                    [start_byte, end_byte],
+                ));
+            }
+
+            // Equivalent to calling `line_to_byte_idx()` for both ends of
+            // the line, but without redundantly recomputing the slice's
+            // starting line index and line count.  Also, line boundaries are
+            // always char boundaries, so we can skip the char boundary checks
+            // that `slice()` would do.
+            let range = self.get_byte_range();
+            let line_start_idx = self._byte_to_line_idx(range[0], line_type);
+            let to_root_byte_idx = |idx: usize| {
+                self._line_to_byte_idx(line_start_idx + idx, line_type)
+                    .max(range[0])
+                    .min(range[1])
+            };
+            let start_byte = to_root_byte_idx(line_idx);
+            let end_byte = to_root_byte_idx(line_idx + 1);
+
+            Some(RopeSlice::new(
+                self.get_root(),
+                self.get_root_info(),
+                [start_byte, end_byte],
+            ))
         }
 
         /// Non-panicking version of `chunk()`.
@@ -1065,9 +1124,18 @@ macro_rules! shared_no_panic_impl_methods {
                 return Some((text, 0));
             }
 
+            // When `byte_idx` is one-past-the-end of a non-empty slice, look
+            // up the byte just before it instead.  Otherwise, if the end of
+            // the slice falls on a leaf boundary, we'd get the following leaf
+            // and return an empty chunk rather than the last chunk.
+            let lookup_idx = if byte_idx == self.len() && byte_idx > 0 {
+                byte_idx - 1
+            } else {
+                byte_idx
+            };
             let (chunk, start_byte) = self
                 .get_root()
-                .get_text_at_byte_fast(self.get_byte_range()[0] + byte_idx);
+                .get_text_at_byte_fast(self.get_byte_range()[0] + lookup_idx);
 
             if self.get_full_info().is_some() {
                 // Simple case: we have a full rope, so no adjustments are
@@ -1104,20 +1172,37 @@ macro_rules! shared_std_impls {
                     return false;
                 }
 
+                // Fast path: if both share the same underlying tree and
+                // range (e.g. one is an unmodified clone of the other), they
+                // are trivially equal.
+                if self.get_str_text().is_none()
+                    && other.get_str_text().is_none()
+                    && self.get_byte_range() == other.get_byte_range()
+                    && self.get_root().ptr_eq(other.get_root())
+                {
+                    return true;
+                }
+
                 let mut chunk_itr_1 = self.chunks();
                 let mut chunk_itr_2 = other.chunks();
                 let mut chunk1 = chunk_itr_1.next().unwrap_or("").as_bytes();
                 let mut chunk2 = chunk_itr_2.next().unwrap_or("").as_bytes();
 
                 loop {
+                    // Note: the pointer comparisons skip comparing the actual
+                    // bytes when both ropes share the same underlying chunk
+                    // data at this position (e.g. ropes that are edited
+                    // clones of each other).
                     if chunk1.len() > chunk2.len() {
-                        if &chunk1[..chunk2.len()] != chunk2 {
+                        if chunk1.as_ptr() != chunk2.as_ptr() && &chunk1[..chunk2.len()] != chunk2 {
                             return false;
                         } else {
                             chunk1 = &chunk1[chunk2.len()..];
                             chunk2 = &[];
                         }
-                    } else if &chunk2[..chunk1.len()] != chunk1 {
+                    } else if chunk1.as_ptr() != chunk2.as_ptr()
+                        && &chunk2[..chunk1.len()] != chunk1
+                    {
                         return false;
                     } else {
                         chunk2 = &chunk2[chunk1.len()..];
@@ -1294,13 +1379,7 @@ macro_rules! shared_std_impls {
         impl<'a> From<&'a $rope> for Option<&'a str> {
             #[inline]
             fn from(r: &'a $rope) -> Self {
-                match r.get_root() {
-                    Node::Leaf(ref text) => {
-                        let [start, end] = r.get_byte_range();
-                        Some(&text.text()[start..end])
-                    }
-                    Node::Internal(_) => None,
-                }
+                r.as_str()
             }
         }
 
@@ -1311,12 +1390,9 @@ macro_rules! shared_std_impls {
         impl<'a> From<&'a $rope> for std::borrow::Cow<'a, str> {
             #[inline]
             fn from(r: &'a $rope) -> Self {
-                match r.get_root() {
-                    Node::Leaf(ref text) => {
-                        let [start, end] = r.get_byte_range();
-                        std::borrow::Cow::Borrowed(&text.text()[start..end])
-                    }
-                    Node::Internal(_) => std::borrow::Cow::Owned(String::from(r)),
+                match r.as_str() {
+                    Some(text) => std::borrow::Cow::Borrowed(text),
+                    None => std::borrow::Cow::Owned(String::from(r)),
                 }
             }
         }

@@ -37,6 +37,16 @@ impl Node {
         }
     }
 
+    /// Returns whether `self` and `other` point to the same shared node data.
+    #[inline(always)]
+    pub(crate) fn ptr_eq(&self, other: &Node) -> bool {
+        match (self, other) {
+            (Node::Internal(a), Node::Internal(b)) => Arc::ptr_eq(a, b),
+            (Node::Leaf(a), Node::Leaf(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn is_internal(&self) -> bool {
         match *self {
@@ -271,8 +281,11 @@ impl Node {
                         children.update_unbalance_flag(start_child_i);
                     }
 
-                    // Handle partial removal of rightmost child.
-                    if !remove_whole_end_child {
+                    // Handle partial removal of rightmost child.  If the
+                    // removal ends exactly at the start of that child there's
+                    // nothing to remove from it, so we skip it to avoid
+                    // needless copy-on-write cloning down the tree.
+                    if !remove_whole_end_child && end_byte_idx > 0 {
                         let (new_info, _) = children.nodes_mut()[end_child_i]
                             .remove_byte_range([0, end_byte_idx], end_info)?;
                         children.info_mut()[end_child_i] = new_info;
@@ -464,6 +477,55 @@ impl Node {
             |children, idx| children.search_line_break_idx(idx, line_type),
             |idx, traversed_info| idx - traversed_info.line_breaks(line_type),
         )
+    }
+
+    /// Like `get_text_at_line_break()`, but returns the leaf `Node` itself
+    /// along with a reference to its stored text info, rather than just the
+    /// `Text`.  `info` must be the text info of `self`.
+    ///
+    /// Return is (leaf_node, leaf_info, left_side_accumulated_info).
+    #[cfg(any(
+        feature = "metric_lines_lf",
+        feature = "metric_lines_lf_cr",
+        feature = "metric_lines_unicode"
+    ))]
+    pub fn get_leaf_at_line_break<'a>(
+        &'a self,
+        info: &'a TextInfo,
+        line_break_idx: usize,
+        line_type: LineType,
+    ) -> (&'a Node, &'a TextInfo, TextInfo) {
+        let mut node = self;
+        let mut node_info = info;
+        let mut idx = line_break_idx;
+        let mut left_info = TextInfo::new();
+
+        loop {
+            match *node {
+                Node::Leaf(_) => return (node, node_info, left_info),
+                Node::Internal(ref children) => {
+                    let (child_i, acc_info) = children.search_line_break_idx(idx, line_type);
+                    left_info += acc_info;
+                    idx -= acc_info.line_breaks(line_type);
+                    node = &children.nodes()[child_i];
+                    node_info = &children.info()[child_i];
+                }
+            }
+        }
+    }
+
+    /// Returns the leaf's `Text`.  Panics if not a leaf.
+    #[cfg(any(
+        feature = "metric_lines_lf",
+        feature = "metric_lines_lf_cr",
+        feature = "metric_lines_unicode"
+    ))]
+    #[inline(always)]
+    pub fn leaf_text_ref(&self) -> &Text {
+        match *self {
+            Node::Leaf(ref text) => text,
+            _ => panic!(),
+        }
     }
 
     //---------------------------------------------------------

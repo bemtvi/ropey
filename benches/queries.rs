@@ -33,6 +33,7 @@ fn large_string_multibyte() -> String {
 
 //----
 
+#[allow(unused_mut, unused_variables)]
 fn index_convert(c: &mut Criterion) {
     let mut group = c.benchmark_group("index_convert");
 
@@ -110,7 +111,7 @@ fn index_convert(c: &mut Criterion) {
     group.bench_function("line_all_to_byte", |bench| {
         let mut rng = fastrand::Rng::new();
         let rope = Rope::from_str(&large_string());
-        let len = rope.len_lines(LineType::LF_CR);
+        let len = rope.len_lines(LineType::Unicode);
         bench.iter(|| {
             rope.line_to_byte_idx(rng.usize(0..(len + 1)), LineType::Unicode);
         })

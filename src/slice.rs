@@ -234,7 +234,9 @@ impl std::cmp::PartialEq<Rope> for RopeSlice<'_> {
 impl<'a> From<&'a Rope> for RopeSlice<'a> {
     #[inline(always)]
     fn from(r: &Rope) -> RopeSlice<'_> {
-        RopeSlice::new(&r.root, &r.root_info, [0, r.root_info.bytes])
+        // Note: use the rope's byte range rather than the whole root,
+        // to correctly handle "disconnected slice" ropes.
+        RopeSlice::new(&r.root, &r.root_info, r.byte_range)
     }
 }
 
@@ -1720,6 +1722,64 @@ mod tests {
 
             assert_eq!(expected_h, h.finish());
         }
+    }
+
+    #[test]
+    fn str_backed_slice_ref_conversions() {
+        let s: RopeSlice = "hello".into();
+        let o: Option<&str> = (&s).into();
+        assert_eq!(o, Some("hello"));
+        let c: std::borrow::Cow<str> = (&s).into();
+        assert_eq!(c, "hello");
+
+        let sub = s.slice(1..4);
+        let o: Option<&str> = (&sub).into();
+        assert_eq!(o, Some("ell"));
+    }
+
+    #[test]
+    fn chunk_at_end_of_slice_on_leaf_boundary() {
+        let (r, text) = make_rope_and_text_from_chunks(&["abcd", "efgh", "ijkl", "mnop"]);
+        for start in 0..text.len() {
+            for end in start..=text.len() {
+                let s = r.slice(start..end);
+                let (chunk, offset) = s.chunk(s.len());
+                if s.len() > 0 {
+                    assert!(!chunk.is_empty(), "slice {}..{}", start, end);
+                }
+                assert_eq!(offset + chunk.len(), s.len(), "slice {}..{}", start, end);
+                assert_eq!(chunk, &text[(start + offset)..end]);
+            }
+        }
+    }
+
+    #[test]
+    fn try_slice_bound_overflow() {
+        let r = Rope::from_str("hello");
+        let s = r.slice(..);
+        assert!(s.try_slice(..=usize::MAX).is_err());
+        assert!(r.try_slice(..=usize::MAX).is_err());
+        assert!(s.try_slice((Bound::Excluded(usize::MAX), Bound::Unbounded)).is_err());
+        assert!(r.try_slice((Bound::Excluded(usize::MAX), Bound::Unbounded)).is_err());
+    }
+
+    #[test]
+    fn chunks_at_single_chunk_slice() {
+        // Slice that lives within a single leaf but doesn't start at its
+        // beginning.
+        let (r, _) = make_rope_and_text_from_chunks(&["abcd", "efgh", "ijkl"]);
+        let s = r.slice(5..7);
+        for i in 0..s.len() {
+            let (mut chunks, offset) = s.chunks_at(i);
+            assert_eq!(offset, 0);
+            assert_eq!(chunks.next(), Some("fg"));
+            assert_eq!(chunks.next(), None);
+        }
+        let (mut chunks, offset) = s.chunks_at(s.len());
+        assert_eq!(offset, s.len());
+        assert_eq!(chunks.next(), None);
+        assert_eq!(chunks.prev(), Some("fg"));
+        assert_eq!(s.chunks().size_hint(), s.chunks_at(0).0.size_hint());
     }
 
     // Iterator tests are in the iter module

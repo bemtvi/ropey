@@ -789,7 +789,14 @@ mod lines {
             if at_line_idx > total_lines {
                 return Err(crate::Error::OutOfBounds);
             }
-            let at_byte_idx = slice.line_to_byte_idx(at_line_idx, line_type);
+            // Line 0 always starts at byte 0, and special-casing it avoids
+            // several redundant tree traversals for the common `lines()` case
+            // on non-full slices.
+            let at_byte_idx = if at_line_idx == 0 {
+                0
+            } else {
+                slice.line_to_byte_idx(at_line_idx, line_type)
+            };
 
             let cursor =
                 ChunkCursor::new(node, node_info, byte_range, byte_range[0] + at_byte_idx)?;
@@ -840,10 +847,7 @@ mod lines {
                     || lines::ends_with_line_break(chunk, self.line_type)
                     || self.cursor.at_last()
                 {
-                    let line = self
-                        .cursor
-                        .chunk_slice()
-                        .slice(self.leaf_byte_idx..next_idx);
+                    let line = self.cursor.chunk_subslice([self.leaf_byte_idx, next_idx]);
                     self.leaf_byte_idx = next_idx;
                     self.current_line_idx += 1;
                     return Some(line);
@@ -866,7 +870,7 @@ mod lines {
                 // of this function) that means there's a final empty line to
                 // return.
                 self.current_line_idx += 1;
-                return Some(self.cursor.chunk_slice().slice(0..0));
+                return Some(self.cursor.chunk_subslice([0, 0]));
             }
         }
 
@@ -875,15 +879,25 @@ mod lines {
                 return None;
             }
 
-            let chunk_slice = self.cursor.chunk_slice();
-            let chunk = chunk_slice.as_str().unwrap();
+            // If we're at the very start of a chunk (which can happen e.g.
+            // after `lines_at()` with a line that starts on a chunk boundary),
+            // move to the end of the previous chunk instead.  The rest of the
+            // code assumes that the line we're backtracking over includes at
+            // least part of the current chunk, and would otherwise produce an
+            // empty line.
+            while self.leaf_byte_idx == 0 && !self.cursor.at_first() {
+                self.cursor.prev();
+                self.leaf_byte_idx = self.cursor.chunk().len();
+            }
+
+            let chunk = self.cursor.chunk();
 
             // Special case to handle ending line break properly.
             if self.current_line_idx == self.total_lines
                 && (chunk.is_empty() || lines::ends_with_line_break(chunk, self.line_type))
             {
                 self.current_line_idx -= 1;
-                return Some(chunk_slice.slice(0..0));
+                return Some(self.cursor.chunk_subslice([0, 0]));
             }
 
             // Try to backtrack within the current chunk.
@@ -893,7 +907,7 @@ mod lines {
                     self.line_type,
                 );
                 if prev_idx > 0 || self.cursor.at_first() {
-                    let line = chunk_slice.slice(prev_idx..self.leaf_byte_idx);
+                    let line = self.cursor.chunk_subslice([prev_idx, self.leaf_byte_idx]);
                     self.leaf_byte_idx = prev_idx;
                     self.current_line_idx -= 1;
                     return Some(line);
@@ -2247,6 +2261,78 @@ mod tests {
 
             let mut lines = s.lines_at(1, LineType::LF_CR);
             assert_eq!(None, lines.next());
+        }
+    }
+
+    /// Naive LF_CR line splitting, as a reference implementation.
+    #[cfg(feature = "metric_lines_lf_cr")]
+    fn naive_lines_lf_cr(text: &str) -> Vec<&str> {
+        let bytes = text.as_bytes();
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            let is_break = bytes[i] == b'\n'
+                || (bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n'));
+            if is_break {
+                lines.push(&text[start..(i + 1)]);
+                start = i + 1;
+            }
+            i += 1;
+        }
+        lines.push(&text[start..]);
+        lines
+    }
+
+    #[cfg(feature = "metric_lines_lf_cr")]
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn lines_at_bidirectional_leaf_boundaries() {
+        let chunkings: &[&[&str]] = &[
+            &["ab\n", "cd\n", "ef"],
+            &["ab\n", "cd\n", "ef\n"],
+            &["\n", "\n", "\n", "a"],
+            &["ab", "\ncd", "\r\n", "e\r", "f\n", "g"],
+            &["a\r\n", "\r\n", "b", "c\n", "d\r\n", "\n"],
+        ];
+        for chunks in chunkings {
+            let mut b = RopeBuilder::new();
+            for c in chunks.iter() {
+                b._append_chunk_as_leaf(c);
+            }
+            let r = b.finish();
+            let text: String = chunks.concat();
+
+            for start in 0..=text.len() {
+                for end in start..=text.len() {
+                    let s = r.slice(start..end);
+                    let expected = naive_lines_lf_cr(&text[start..end]);
+                    assert_eq!(s.len_lines(LineType::LF_CR), expected.len());
+                    for k in 0..=expected.len() {
+                        // Forward.
+                        let fwd: Vec<_> = s.lines_at(k, LineType::LF_CR).collect();
+                        assert_eq!(fwd, expected[k..], "fwd {:?} {}..{} k={}", chunks, start, end, k);
+                        // Backward.
+                        let mut lines = s.lines_at(k, LineType::LF_CR);
+                        let mut bwd = Vec::new();
+                        while let Some(line) = lines.prev() {
+                            bwd.push(line);
+                        }
+                        bwd.reverse();
+                        assert_eq!(bwd, expected[..k], "bwd {:?} {}..{} k={}", chunks, start, end, k);
+                        // Back and forth.
+                        let mut lines = s.lines_at(k, LineType::LF_CR);
+                        if k > 0 {
+                            assert_eq!(lines.prev().unwrap(), expected[k - 1]);
+                            assert_eq!(lines.next().unwrap(), expected[k - 1]);
+                        }
+                        if k < expected.len() {
+                            assert_eq!(lines.next().unwrap(), expected[k]);
+                            assert_eq!(lines.prev().unwrap(), expected[k]);
+                        }
+                    }
+                }
+            }
         }
     }
 

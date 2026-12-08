@@ -215,6 +215,38 @@ impl<'a> ChunkCursor<'a> {
         RopeSlice::new(leaf.node, leaf.info, [start, end])
     }
 
+    /// Returns a sub-slice of the current chunk, with `byte_range` relative
+    /// to the start of the (trimmed) current chunk.
+    ///
+    /// This is equivalent to `self.chunk_slice().slice(start..end)`, but
+    /// skips the redundant bounds and char boundary checks.  The caller must
+    /// ensure that the range is within the chunk and on char boundaries.
+    #[cfg(any(
+        feature = "metric_lines_lf",
+        feature = "metric_lines_lf_cr",
+        feature = "metric_lines_unicode"
+    ))]
+    #[inline(always)]
+    pub(crate) fn chunk_subslice(&self, byte_range: [usize; 2]) -> RopeSlice<'a> {
+        if let Some(text) = self.str_slice {
+            return (&text[byte_range[0]..byte_range[1]]).into();
+        }
+
+        let leaf = self.node_stack.last().unwrap();
+        let start = self.byte_range[0].saturating_sub(leaf.byte_offset);
+
+        debug_assert!(byte_range[0] <= byte_range[1]);
+        debug_assert!(start + byte_range[1] <= self.byte_range[1] - leaf.byte_offset);
+        debug_assert!(self.chunk().is_char_boundary(byte_range[0]));
+        debug_assert!(self.chunk().is_char_boundary(byte_range[1]));
+
+        RopeSlice::new(
+            leaf.node,
+            leaf.info,
+            [start + byte_range[0], start + byte_range[1]],
+        )
+    }
+
     /// Returns whether the cursor is at the first chunk.
     ///
     /// Runs in O(1) time.
