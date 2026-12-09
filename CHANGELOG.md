@@ -1,9 +1,35 @@
 # Changelog
 
 ## [Unreleased]
+
+
+## [2.0.0 Beta 2] - 2026-12-09
+
+First release of the `bemtvi-ropey` fork.  The library name is still `ropey`.
+
 ### Features
 
 - Added `Extend` implementation to `RopeBuilder`.
+
+### Bug fixes
+
+- `Lines::prev()` after `lines_at()` returned an empty line when the line started on a chunk boundary.
+- Cloning a rope and then editing it could leave parts of the tree permanently unbalanced.
+- Converting a disconnected-slice `Rope` to a `RopeSlice` exposed the whole underlying text, which also broke `Rope`/`RopeSlice` equality for such ropes.
+- Converting a `&RopeSlice` backed by a `&str` to `Option<&str>` or `Cow<str>` panicked.
+- `chunk(len())` on a slice returned an empty chunk when the slice ended on a chunk boundary.
+- Range bounds of `usize::MAX` overflowed in `try_slice()` and `try_remove()`.
+- `*_at()` iterator constructors could overflow in debug builds instead of panicking with an out-of-bounds error.
+- `Rope::from_reader()` now retries interrupted reads and fails immediately on invalid UTF-8.
+- Fixed panics in `try_slice()` on `Rope` and `RopeSlice`, and missing bounds checks in several iterator and cursor constructors (from upstream).
+- Fixed corner-case bugs related to split CRLF pairs, and an off-by-one in the compile-time max text size check (from upstream).
+
+### Performance
+
+- Faster `line()`/`get_line()`, `Lines` iteration, small removals, and iterator creation on single-chunk text.
+- Equality checks short-circuit on shared tree data (e.g. comparing a rope with its clone).
+- Empty insertions/removals no longer do any tree work.
+- Converting `RopeSlice`s to `Rope`s is more efficient (from upstream).
 
 ## [2.0.0 Beta 1] - 2025-08-03
 
@@ -52,7 +78,8 @@
 - **The line metric feature flags are now properly additive,** and multiple line indexing metrics can be tracked simultaneously.  Because of this, all line-based APIs now take a `LineType` parameter that specifies which of the available metrics to use.
 
 
-[Unreleased]: https://github.com/cessen/ropey/compare/v2.0.0-beta.1...HEAD
+[Unreleased]: https://github.com/bemtvi/ropey/compare/v2.0.0-beta.2...HEAD
+[2.0.0 beta 2]: https://github.com/bemtvi/ropey/compare/v2.0.0-beta.1...v2.0.0-beta.2
 [2.0.0 beta 1]: https://github.com/cessen/ropey/compare/v2.0.0-alpha.3...v2.0.0-beta.1
 [2.0.0 alpha 3]: https://github.com/cessen/ropey/compare/v2.0.0-alpha.2...v2.0.0-alpha.3
 [2.0.0 alpha 2]: https://github.com/cessen/ropey/compare/v2.0.0-alpha.1...v2.0.0-alpha.2

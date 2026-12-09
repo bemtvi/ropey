@@ -1,8 +1,17 @@
-# Ropey 2 (beta)
+# Ropey 2 (beta) — bemtvi fork
 
 [![CI Build Status][github-ci-img]][github-ci]
 [![Latest Release][crates-io-badge]][crates-io-url]
 [![Documentation][docs-rs-img]][docs-rs-url]
+
+> **This is a fork** of [Ropey](https://github.com/cessen/ropey) by Nathan Vegdahl, published as [`bemtvi-ropey`][crates-io-url].  It tracks Ropey 2's beta and carries additional bug fixes and performance improvements (see the [changelog](CHANGELOG.md)).  It is not affiliated with or endorsed by the upstream project.
+>
+> The library name is still `ropey`, so existing code keeps working unchanged:
+>
+> ```toml
+> [dependencies]
+> ropey = { package = "bemtvi-ropey", version = "2.0.0-beta.2" }
+> ```
 
 Ropey is a utf8 text rope for Rust, designed to be the backing text-buffer for applications such as text editors.  Ropey is fast, robust, and can handle huge texts and memory-incoherent edits with ease.
 
@@ -65,11 +74,6 @@ On the other hand, Ropey is _not_ good at:
 Keep this in mind when selecting Ropey for your project.  Ropey is very good at what it does, but like all software it is designed with certain applications in mind.
 
 
-## With Ropey 2.x soon to be released, what will happen to development of Ropey 1.x?
-
-Ropey 1.x will continue to be maintained for the foreseeable future, but will no longer receive new features.  Ropey 1.x is still a good, high-quality rope library that can be depended on, and you don't need to move to Ropey 2.x if 1.x serves your needs.
-
-
 ## Unsafe code
 
 Ropey uses unsafe code to help achieve some of its space and performance characteristics.  Although effort has been put into keeping the unsafe code minimal, compartmentalized, and correct, please be cautious about using Ropey in software that may face adversarial conditions.
@@ -87,13 +91,13 @@ at your option.
 
 ## Contributing
 
-Contributions are absolutely welcome!  However, please open an issue to discuss larger changes, to avoid doing a lot of work that may get rejected.  Also note that PRs that add dependencies are very likely to be rejected (Ropey aims to have minimal dependencies).
+Contributions are welcome!  Please open an issue on [this fork](https://github.com/bemtvi/ropey) to discuss larger changes first.  Fixes that also apply to upstream Ropey are best reported [upstream](https://github.com/cessen/ropey) as well.  Note that PRs that add dependencies are very likely to be rejected (Ropey aims to have minimal dependencies).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Ropey by you will be licensed as above, without any additional terms or conditions.
 
-[crates-io-badge]: https://img.shields.io/crates/v/ropey.svg
-[crates-io-url]: https://crates.io/crates/ropey
-[github-ci-img]: https://github.com/cessen/ropey/workflows/ci/badge.svg
-[github-ci]: https://github.com/cessen/ropey/actions?query=workflow%3Aci
-[docs-rs-img]: https://docs.rs/ropey/badge.svg
-[docs-rs-url]: https://docs.rs/ropey
+[crates-io-badge]: https://img.shields.io/crates/v/bemtvi-ropey.svg
+[crates-io-url]: https://crates.io/crates/bemtvi-ropey
+[github-ci-img]: https://github.com/bemtvi/ropey/workflows/ci/badge.svg
+[github-ci]: https://github.com/bemtvi/ropey/actions?query=workflow%3Aci
+[docs-rs-img]: https://docs.rs/bemtvi-ropey/badge.svg
+[docs-rs-url]: https://docs.rs/bemtvi-ropey
